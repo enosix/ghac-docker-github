@@ -53,8 +53,12 @@ inputs:
     required: false
     default: 'false'
   cache_ref:
-    description: 'Registry reference for a mode=max build cache, such as myacr.azurecr.io/app-cache:buildcache. Without it, a mode=min GitHub Actions cache is used.'
+    description: 'Registry reference for the build cache, such as myacr.azurecr.io/app-cache:buildcache. Without it, the GitHub Actions cache is used.'
     required: false
+  cache_mode:
+    description: 'min caches final image layers; max also caches intermediate stages'
+    required: false
+    default: min
   slack_webhook_url:
     description: 'Slack Webhook URL'
     required: false
@@ -101,6 +105,7 @@ runs:
         STEPS_META_OUTPUTS_VERSION: ${{ steps.meta.outputs.version }}
         INPUTS_IMAGE: ${{ inputs.image }}
         INPUTS_CACHE_REF: ${{ inputs.cache_ref }}
+        INPUTS_CACHE_MODE: ${{ inputs.cache_mode }}
       run: |
         version="${STEPS_META_OUTPUTS_VERSION}"
         if [[ -z "$version" ]]; then
@@ -118,13 +123,19 @@ runs:
         rm -rf "$work_dir"
         mkdir -p "$work_dir"
 
-        # mode=max exports base and intermediate layers, which overflow the 10 GB GitHub Actions cache.
+        case "$INPUTS_CACHE_MODE" in
+          min | max) ;;
+          *) echo "::error::cache_mode must be min or max, not '$INPUTS_CACHE_MODE'"; exit 1 ;;
+        esac
+
+        # zstd applies only to cache-only layers; layers shared with the image keep their gzip blobs.
+        cache_options="mode=${INPUTS_CACHE_MODE},compression=zstd,ignore-error=true"
         if [[ -n "$INPUTS_CACHE_REF" ]]; then
           cache_from="type=registry,ref=${INPUTS_CACHE_REF}"
-          cache_to="type=registry,ref=${INPUTS_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"
+          cache_to="type=registry,ref=${INPUTS_CACHE_REF},image-manifest=true,oci-mediatypes=true,${cache_options}"
         else
           cache_from="type=gha,scope=${cache_scope}"
-          cache_to="type=gha,scope=${cache_scope},mode=min,ignore-error=true"
+          cache_to="type=gha,scope=${cache_scope},${cache_options}"
         fi
 
         {
