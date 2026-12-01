@@ -195,31 +195,56 @@ runs:
       shell: bash
       run: echo "::warning::Docker Scout CVE scan skipped because dockerhub_username is not set. The image is pushed without a vulnerability check."
 
+    # ORAS copies manifests byte for byte. skopeo 1.18-1.21 (Ubuntu 26.04) refuses
+    # to preserve digests for images that mix zstd and gzip layers, as DHI bases do.
+    # To upgrade, copy the linux tarball hashes from oras_<version>_checksums.txt on the release.
+    - name: Install ORAS
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
+        ORAS_VERSION: 1.4.0
+        ORAS_SHA256_AMD64: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+        ORAS_SHA256_ARM64: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
+      run: |
+        case "${RUNNER_OS}/${RUNNER_ARCH}" in
+          Linux/X64) arch=amd64; sha256="$ORAS_SHA256_AMD64" ;;
+          Linux/ARM64) arch=arm64; sha256="$ORAS_SHA256_ARM64" ;;
+          *) echo "::error::Unsupported runner ${RUNNER_OS}/${RUNNER_ARCH}"; exit 1 ;;
+        esac
+
+        archive="$WORK_DIR/oras.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_${arch}.tar.gz"
+        echo "${sha256}  ${archive}" | sha256sum --check --strict
+        mkdir -p "$WORK_DIR/bin"
+        tar -xzf "$archive" -C "$WORK_DIR/bin" oras
+        rm -f "$archive"
+
     - name: Push scanned image
       shell: bash
       env:
-        LAYOUT: ${{ steps.image.outputs.work_dir }}/layout
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
         REF_NAME: ${{ steps.sbom.outputs.ref_name }}
         IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
       run: |
-        if ! command -v skopeo > /dev/null; then
-          echo "::error::skopeo is required to push the image. Install it on this runner (apt-get install skopeo)."
-          exit 1
-        fi
+        repository=""
+        tags=()
+        while IFS= read -r tag; do
+          if [[ -n "$tag" ]]; then
+            repository="${tag%:*}"
+            tags+=("${tag##*:}")
+          fi
+        done <<< "$IMAGE_TAGS"
 
         auth_args=()
         auth_file="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
         if [[ -f "$auth_file" ]]; then
-          auth_args=(--dest-authfile "$auth_file")
+          auth_args=(--to-registry-config "$auth_file")
         fi
 
-        while IFS= read -r tag; do
-          if [[ -n "$tag" ]]; then
-            echo "Pushing $tag"
-            skopeo copy --all --preserve-digests --retry-times 3 "${auth_args[@]}" \
-              "oci:$LAYOUT:$REF_NAME" "docker://$tag"
-          fi
-        done <<< "$IMAGE_TAGS"
+        destination="$repository:$(IFS=,; echo "${tags[*]}")"
+        echo "Pushing $destination"
+        "$WORK_DIR/bin/oras" cp --from-oci-layout "${auth_args[@]}" "$WORK_DIR/layout:$REF_NAME" "$destination"
 
     - name: Remove build output
       if: always()

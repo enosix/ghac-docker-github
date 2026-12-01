@@ -69,7 +69,7 @@ The step log lists the packages that still have no license.
 
 ## Runner requirements
 
-The action runs on Linux runners and needs `jq`, `curl`, and `skopeo`. GitHub-hosted Ubuntu runners include all three.
+The action runs on Linux x64 or ARM64 runners and needs `jq` and `curl`, which GitHub-hosted Ubuntu runners include. It downloads pinned, checksum-verified [ORAS](https://oras.land) to push the image.
 
 ## Usage
 
