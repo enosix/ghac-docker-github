@@ -53,12 +53,9 @@ jobs:
           build_args: |
             TEST=1
           image: ghcr.io/enosix/ghac-docker-github/testing
-          github_token: ${{ secrets.GITHUB_TOKEN }}
           # Dependabot and fork PRs get no secrets, so the scan is skipped with a warning.
           dockerhub_username: ${{ secrets.DOCKER_SCOUT_TOKEN != '' && vars.DOCKERHUB_USERNAME || '' }}
           dockerhub_password: ${{ secrets.DOCKER_SCOUT_TOKEN }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
           context: ./test
           dockerfile: ./test/Dockerfile
           sbom_licenses: ./test/sbom-licenses.json
@@ -95,7 +92,6 @@ jobs:
       - name: Generate Semantic Version
         uses: enosix/github-action-generate-semver@0db52174578015a9471b9342427b97dc4e031cf2 # v5.0.0
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
           bump: ${{ env.bump }}
           prerelease_version: ${{ env.prerelease_version }}
           dry_run: ${{ env.dry_run }}

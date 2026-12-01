@@ -4,11 +4,9 @@ This GitHub Action, named `Docker Push`, builds a Docker image once, adds licens
 
 ## Inputs
 
-- `github_token`: GitHub Token. Required. Used by Docker Scout to comment on pull requests.
-- `username`: Username or `github.actor`. Not required.
-- `password`: Password or `github.token`. Not required.
-- `dockerhub_username`: DockerHub Username. Not required. Enables the Docker Scout CVE scan. Without it the scan is skipped with a warning.
-- `dockerhub_password`: DockerHub Password. Not required. Used for Docker Scout authentication when `dockerhub_username` is provided.
+- `github_token`: GitHub Token. Not required, defaults to the job's `github.token`. Used to log in to `ghcr.io` and by Docker Scout to comment on pull requests.
+- `dockerhub_username`: DockerHub Username. Not required. Used to log in to Docker Hub and enables the Docker Scout CVE scan. Without it the scan is skipped with a warning.
+- `dockerhub_password`: DockerHub Password or access token. Not required. Needs write access if `image` is on Docker Hub; read-only is enough otherwise.
 - `image`: Image Name. Required.
 - `context`: Build context directory. Not required.
 - `build_args`: Build Args. Not required.
@@ -34,12 +32,22 @@ This GitHub Action, named `Docker Push`, builds a Docker image once, adds licens
 1. Set up Docker Buildx.
 2. Generate Docker tags from the inputs.
 3. Determine the target registry, version, and build cache scope.
-4. Log in to the registry with `username` and `password`, or with `az acr login` for an Azure Container Registry.
+4. Log in to registries (see [Registry login](#registry-login)).
 5. Build the image once to a local OCI layout, with SBOM and `mode=max` provenance attestations. The build reads and writes a scoped `mode=max` GitHub Actions cache.
 6. Add licenses to the SBOM attestations in the layout (see below). This happens before the push, so the pushed digest is final.
 7. Scan the layout with Docker Scout for fixable critical and high vulnerabilities. Scout reads the SBOM and provenance attestations, so it does not index the image again.
 8. Push the scanned layout to every tag with `skopeo`, keeping its digest and attestations.
 9. Send a Slack notification if a step fails and `slack_webhook_url` is set.
+
+## Registry login
+
+The action picks the login from the registry in `image`:
+
+- `ghcr.io`: logs in as `github.actor` with `github_token`. The job needs `packages: write`.
+- `*.azurecr.io`: runs `az acr login`. Log in to Azure first, for example with `azure/login` and OIDC.
+- Docker Hub: logs in with `dockerhub_username` and `dockerhub_password`. The action also logs in to Docker Hub when pushing elsewhere, which raises base image pull limits.
+
+For any other registry, or to pull base images from a private registry, log in with `docker/login-action` before calling this action.
 
 ## SBOM licenses
 
@@ -70,11 +78,8 @@ To use this action, include it in your workflow file with the necessary inputs. 
 
 ```yaml
 - name: Docker Push
-  uses: enosix/ghac-docker-github@stable
+  uses: enosix/ghac-docker-github@<commit-sha> # v3.x
   with:
-    github_token: ${{ secrets.GITHUB_TOKEN }}
-    username: ${{ github.actor }}
-    password: ${{ secrets.GITHUB_TOKEN }}
     dockerhub_username: ${{ secrets.DOCKERHUB_USER }}
     dockerhub_password: ${{ secrets.DOCKERHUB_PASSWORD }}
     image: 'your-image-name'
