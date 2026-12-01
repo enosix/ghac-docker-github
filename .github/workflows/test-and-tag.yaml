@@ -59,12 +59,14 @@ jobs:
           context: ./test
           dockerfile: ./test/Dockerfile
           sbom_licenses: ./test/sbom-licenses.json
+          sbom_referrer: true
 
       - name: Verify pushed image matches scanned build
         env:
           IMAGE: ghcr.io/enosix/ghac-docker-github/testing:testing
           EXPECTED_DIGEST: ${{ steps.test.outputs.digest }}
           SBOM_DIR: ${{ steps.test.outputs.sbom_dir }}
+          REFERRER_DIGEST: ${{ steps.test.outputs.sbom_referrer_digest }}
         run: |
           pushed=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')
           if [[ "$pushed" != "$EXPECTED_DIGEST" ]]; then
@@ -72,6 +74,12 @@ jobs:
             exit 1
           fi
           docker buildx imagetools inspect "$IMAGE" --format '{{json .Provenance}}' | jq -e '.SLSA != null' > /dev/null
+
+          docker buildx imagetools inspect --raw "${IMAGE%:*}@$REFERRER_DIGEST" \
+            | jq -e --arg subject "$EXPECTED_DIGEST" '.artifactType == "application/spdx+json" and .subject.digest == $subject' > /dev/null || {
+            echo "::error::SPDX referrer $REFERRER_DIGEST is missing or does not point at $EXPECTED_DIGEST"
+            exit 1
+          }
 
           docker buildx imagetools inspect "$IMAGE" --format '{{json .SBOM}}' | jq '.SPDX' > "$RUNNER_TEMP/pushed.spdx.json"
           jq -e '

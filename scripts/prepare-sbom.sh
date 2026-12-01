@@ -139,6 +139,10 @@ sbom_count=0
 
 for attestation in $attestations; do
   manifest=$(cat "$(blob_path "$attestation")")
+  platform=$(jq -r --arg att "$attestation" '
+    (.manifests[] | select(.digest == $att) | .annotations["vnd.docker.reference.digest"]) as $image
+    | first(.manifests[] | select(.digest == $image) | .platform
+            | [.os, .architecture, .variant] | map(select(. != null and . != "")) | join("-")) // "unknown"' <<< "$image_index")
   layers=$(jq -r '.layers[] | select(.annotations["in-toto.io/predicate-type"] // "" | startswith("https://spdx.dev/Document")) | .digest' <<< "$manifest")
 
   for layer in $layers; do
@@ -162,7 +166,14 @@ for attestation in $attestations; do
 
     define_license_refs "$licenses_file" < "$work/spdx.json" > "$work/spdx-final.json"
     mv "$work/spdx-final.json" "$work/spdx.json"
-    cp "$work/spdx.json" "$SBOM_DIR/${layer#sha256:}.spdx.json"
+    # Extra stage scans (BUILDKIT_SBOM_SCAN_STAGE) add more SBOMs per platform.
+    sbom_file="$SBOM_DIR/sbom-$platform.spdx.json"
+    suffix=2
+    while [[ -e "$sbom_file" ]]; do
+      sbom_file="$SBOM_DIR/sbom-$platform-$suffix.spdx.json"
+      suffix=$((suffix + 1))
+    done
+    cp "$work/spdx.json" "$sbom_file"
 
     jq '[.packages[] | select(.SPDXID // "" | startswith("SPDXRef-DocumentRoot") | not)]' "$work/spdx.json" > "$work/packages.json"
     jq -r '"SBOM: \(length) packages, \([.[] | select((.licenseDeclared // "NOASSERTION") | ascii_upcase == "NOASSERTION")] | length) without a declared license"' \

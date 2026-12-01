@@ -48,6 +48,10 @@ inputs:
     description: 'Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one'
     required: false
     default: 'true'
+  sbom_referrer:
+    description: 'Also push the SPDX SBOM as an OCI referrer (artifact type application/spdx+json) of the image index'
+    required: false
+    default: 'false'
   slack_webhook_url:
     description: 'Slack Webhook URL'
     required: false
@@ -62,6 +66,9 @@ outputs:
   sbom_dir:
     description: "Directory holding the pushed SPDX SBOM documents"
     value: ${{ steps.sbom.outputs.sbom_dir }}
+  sbom_referrer_digest:
+    description: "Digest of the SPDX referrer, when sbom_referrer is true"
+    value: ${{ steps.referrer.outputs.digest }}
 
 # Updated sha hashes 2026-12-01
 runs:
@@ -220,12 +227,34 @@ runs:
         tar -xzf "$archive" -C "$WORK_DIR/bin" oras
         rm -f "$archive"
 
+    # Attached to the local layout so the push carries it with the image.
+    - name: Attach SBOM referrer
+      id: referrer
+      if: ${{ inputs.sbom_referrer == 'true' }}
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
+        REF_NAME: ${{ steps.sbom.outputs.ref_name }}
+        SBOM_DIR: ${{ steps.sbom.outputs.sbom_dir }}
+      run: |
+        cd "$SBOM_DIR"
+        files=()
+        for sbom in *.spdx.json; do
+          files+=("$sbom:application/spdx+json")
+        done
+        digest=$("$WORK_DIR/bin/oras" attach --oci-layout --artifact-type application/spdx+json \
+          --format go-template --template '{{.digest}}' \
+          "$WORK_DIR/layout:$REF_NAME" "${files[@]}")
+        echo "SPDX referrer: $digest"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
     - name: Push scanned image
       shell: bash
       env:
         WORK_DIR: ${{ steps.image.outputs.work_dir }}
         REF_NAME: ${{ steps.sbom.outputs.ref_name }}
         IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        SBOM_REFERRER: ${{ inputs.sbom_referrer }}
       run: |
         repository=""
         tags=()
@@ -236,15 +265,18 @@ runs:
           fi
         done <<< "$IMAGE_TAGS"
 
-        auth_args=()
+        args=(--from-oci-layout)
         auth_file="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
         if [[ -f "$auth_file" ]]; then
-          auth_args=(--to-registry-config "$auth_file")
+          args+=(--to-registry-config "$auth_file")
+        fi
+        if [[ "$SBOM_REFERRER" == "true" ]]; then
+          args+=(--recursive)
         fi
 
         destination="$repository:$(IFS=,; echo "${tags[*]}")"
         echo "Pushing $destination"
-        "$WORK_DIR/bin/oras" cp --from-oci-layout "${auth_args[@]}" "$WORK_DIR/layout:$REF_NAME" "$destination"
+        "$WORK_DIR/bin/oras" cp "${args[@]}" "$WORK_DIR/layout:$REF_NAME" "$destination"
 
     - name: Remove build output
       if: always()

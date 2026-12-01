@@ -28,6 +28,7 @@ Builds a Docker image, scans it, and pushes it with a license-complete SBOM and 
 | `allow_vulnerabilities` | No | `false` | Push even if fixable critical or high vulnerabilities are found. |
 | `sbom_licenses` | No | | Path to a JSON file of SBOM license overrides. See [SBOM licenses](#sbom-licenses). |
 | `sbom_nuget_licenses` | No | `true` | Look up missing NuGet package licenses on nuget.org. |
+| `sbom_referrer` | No | `false` | Also push the SBOM as an OCI referrer (`application/spdx+json`) of the image, for tools that find SBOMs with `oras discover` or the registry's referrers view. Registries without the referrers API get a `sha256-<digest>` tag instead. |
 | `slack_webhook_url` | No | | Slack incoming webhook to notify when the action fails. |
 
 ## Outputs
@@ -36,7 +37,8 @@ Builds a Docker image, scans it, and pushes it with a license-complete SBOM and 
 | --- | --- |
 | `version` | The version the image was tagged with. |
 | `digest` | Digest of the pushed image index. |
-| `sbom_dir` | Directory holding the pushed SPDX SBOM documents, one per platform. Upload it as an artifact to keep a copy. |
+| `sbom_dir` | Directory holding the pushed SPDX SBOM documents, one per platform, named `sbom-<os>-<arch>.spdx.json`. Upload it as an artifact to keep a copy. |
+| `sbom_referrer_digest` | Digest of the SPDX referrer, when `sbom_referrer` is `true`. |
 
 ## Registry login
 
