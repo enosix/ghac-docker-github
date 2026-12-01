@@ -31,23 +31,21 @@ env:
   prerelease_version: ${{ github.event_name == 'pull_request' && format('pr{0}', github.event.number) || '' }}
   dry_run: ${{ github.event_name == 'pull_request' && 'true' || github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run || 'false' }}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-and-tag:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Get Secrets
-        if: ${{ github.actor != 'dependabot[bot]' }}
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BW_ACCESS_TOKEN }}
-          secrets: |
-            d0a9af63-dea5-476f-b35a-b18501152d9a > DOCKERHUB_USERNAME
-            bf06dbe4-5b30-4020-b39e-b18501151ace > DOCKERHUB_ACCESS_TOKEN
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - name: Test Action
+        id: test
         uses: ./
         with:
           allow_vulnerabilities: true
@@ -56,11 +54,43 @@ jobs:
             TEST=1
           image: ghcr.io/enosix/ghac-docker-github/testing
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          dockerhub_username: ${{ github.actor != 'dependabot[bot]' && env.DOCKERHUB_USERNAME || '' }}
-          dockerhub_password: ${{ github.actor != 'dependabot[bot]' && env.DOCKERHUB_ACCESS_TOKEN || '' }}
+          # Dependabot and fork PRs get no secrets, so the scan is skipped with a warning.
+          dockerhub_username: ${{ secrets.DOCKER_SCOUT_TOKEN != '' && vars.DOCKERHUB_USERNAME || '' }}
+          dockerhub_password: ${{ secrets.DOCKER_SCOUT_TOKEN }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-          dockerfile: './test/Dockerfile'
+          context: ./test
+          dockerfile: ./test/Dockerfile
+          sbom_licenses: ./test/sbom-licenses.json
+
+      - name: Verify pushed image matches scanned build
+        env:
+          IMAGE: ghcr.io/enosix/ghac-docker-github/testing:testing
+          EXPECTED_DIGEST: ${{ steps.test.outputs.digest }}
+          SBOM_DIR: ${{ steps.test.outputs.sbom_dir }}
+        run: |
+          pushed=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')
+          if [[ "$pushed" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::Pushed digest $pushed does not match built digest $EXPECTED_DIGEST"
+            exit 1
+          fi
+          docker buildx imagetools inspect "$IMAGE" --format '{{json .Provenance}}' | jq -e '.SLSA != null' > /dev/null
+
+          docker buildx imagetools inspect "$IMAGE" --format '{{json .SBOM}}' | jq '.SPDX' > "$RUNNER_TEMP/pushed.spdx.json"
+          jq -e '
+            [.packages[] | {key: .name, value: .licenseDeclared}] | from_entries
+            | .["Newtonsoft.Json"] == "MIT"
+              and .["enosix.Test.Library"] == "LicenseRef-Proprietary"
+              and .["runtimepack.Microsoft.NETCore.App.Runtime.linux-x64"] == "MIT"
+          ' "$RUNNER_TEMP/pushed.spdx.json" > /dev/null || {
+            echo "::error::Pushed SBOM is missing the expected licenses"
+            exit 1
+          }
+          jq -e --slurpfile pushed "$RUNNER_TEMP/pushed.spdx.json" '. == $pushed[0]' "$SBOM_DIR"/*.spdx.json > /dev/null || {
+            echo "::error::sbom_dir output does not match the pushed SBOM"
+            exit 1
+          }
+          echo "Pushed $pushed with enriched SBOM and provenance attestations"
 
       - name: Generate Semantic Version
         uses: enosix/github-action-generate-semver@0db52174578015a9471b9342427b97dc4e031cf2 # v5.0.0

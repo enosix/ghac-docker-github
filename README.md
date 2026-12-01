@@ -1,13 +1,13 @@
 # Docker Push GitHub Action
 
-This GitHub Action, named `Docker Push`, is designed to build and push a Docker image. It provides a variety of inputs to customize the build and push process, and outputs the version of the image that was built.
+This GitHub Action, named `Docker Push`, builds a Docker image once, adds licenses to its SBOM, scans it with Docker Scout, and pushes the exact image that was scanned. The pushed image carries SBOM and SLSA provenance attestations.
 
 ## Inputs
 
-- `github_token`: GitHub Token. Required. Used for Docker Scout CVE scanning on pull requests.
+- `github_token`: GitHub Token. Required. Used by Docker Scout to comment on pull requests.
 - `username`: Username or `github.actor`. Not required.
 - `password`: Password or `github.token`. Not required.
-- `dockerhub_username`: DockerHub Username. Not required. Used for Docker Scout authentication when provided.
+- `dockerhub_username`: DockerHub Username. Not required. Enables the Docker Scout CVE scan. Without it the scan is skipped with a warning.
 - `dockerhub_password`: DockerHub Password. Not required. Used for Docker Scout authentication when `dockerhub_username` is provided.
 - `image`: Image Name. Required.
 - `context`: Build context directory. Not required.
@@ -18,25 +18,51 @@ This GitHub Action, named `Docker Push`, is designed to build and push a Docker 
 - `tag_sha`: Tag with the commit SHA. Not required.
 - `version`: Version to tag the image with. Not required, defaults to `edge` tag.
 - `allow_vulnerabilities`: Push the image even if vulnerabilities are found. Not required, defaults to `false`.
-- `prune_build_cache`: Prune the BuildKit cache before the CVE scan. Not required, defaults to `true`. This frees disk space for the scan, but the push step then rebuilds the image from scratch. Set to `false` when the runner has room for both, so the push reuses the scan build.
+- `sbom_licenses`: Path to a JSON file of SBOM license overrides. Not required. See [SBOM licenses](#sbom-licenses).
+- `sbom_nuget_licenses`: Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one. Not required, defaults to `true`.
 - `slack_webhook_url`: Slack Webhook URL to send notifications on failure. Not required.
+- `prune_build_cache`: Deprecated and ignored.
 
 ## Outputs
 
 - `version`: The version of the image that was built.
+- `digest`: The digest of the pushed image index.
+- `sbom_dir`: A directory holding the pushed SPDX SBOM documents, one per platform. Upload it as an artifact if you need a copy.
 
 ## Steps
 
-1. Set up Docker Buildx: Configures Docker Buildx for multi-platform builds.
-2. Generate Docker Tags: Generates Docker tags based on the inputs.
-3. Configuration: Determines the target registry and sets the output image version.
-4. Build image (local load for scanning): Builds the Docker image locally for CVE scanning, importing a scoped cache without exporting another cache copy.
-5. Docker Scout - CVE scan: Scans the image for critical and high severity vulnerabilities when `dockerhub_username` is provided.
-6. Clean up scan data: Removes the local scan image and Scout temporary files after the scan; BuildKit cache is reclaimed before the scan unless `prune_build_cache` is `false`.
-7. Login to registry: Logs into the target container registry if `username` and `password` are provided.
-8. ACR Login: Logs into Azure Container Registry if the target registry is an ACR endpoint.
-9. Push image with attestations: Pushes the Docker image with SBOM and provenance attestations and exports a scoped minimal cache without failing the build if cache export is unavailable.
-10. Send Slack notification: Sends a notification to Slack if a previous step fails and a Slack webhook URL is provided.
+1. Set up Docker Buildx.
+2. Generate Docker tags from the inputs.
+3. Determine the target registry, version, and build cache scope.
+4. Log in to the registry with `username` and `password`, or with `az acr login` for an Azure Container Registry.
+5. Build the image once to a local OCI layout, with SBOM and `mode=max` provenance attestations. The build reads and writes a scoped `mode=max` GitHub Actions cache.
+6. Add licenses to the SBOM attestations in the layout (see below). This happens before the push, so the pushed digest is final.
+7. Scan the layout with Docker Scout for fixable critical and high vulnerabilities. Scout reads the SBOM and provenance attestations, so it does not index the image again.
+8. Push the scanned layout to every tag with `skopeo`, keeping its digest and attestations.
+9. Send a Slack notification if a step fails and `slack_webhook_url` is set.
+
+## SBOM licenses
+
+BuildKit's SBOM scanner often leaves package licenses as `NOASSERTION`, mostly for NuGet packages. The action fills them in this order, and never replaces a license the scanner found:
+
+1. The first matching entry in `sbom_licenses`.
+2. The `<license type="expression">` in the package's nuspec on nuget.org, when `sbom_nuget_licenses` is `true`. Packages that nuget.org does not have, such as private packages and runtime packs, need an override.
+
+The overrides file is a JSON array. `name` is matched against the SPDX package name, case-insensitively, and may use `*` as a wildcard. `version` is optional. Any `LicenseRef-` license is added to the SBOM's extracted licenses, with `license_text` as its text.
+
+```json
+[
+  { "name": "enosix.*", "license": "LicenseRef-Proprietary", "license_text": "Proprietary software license. See the applicable commercial agreement." },
+  { "name": "runtimepack.Microsoft.*", "license": "MIT" },
+  { "name": "libcrypt1", "version": "1:4.4.36-5", "license": "LGPL-2.1-or-later" }
+]
+```
+
+The step log lists the packages that still have no license.
+
+## Runner requirements
+
+The action runs on Linux runners and needs `jq`, `curl`, and `skopeo`. GitHub-hosted Ubuntu runners include all three.
 
 ## Usage
 
@@ -60,6 +86,7 @@ To use this action, include it in your workflow file with the necessary inputs. 
     tag_sha: 'true'
     version: '1.0.0'
     allow_vulnerabilities: 'false'
+    sbom_licenses: './sbom-license-overrides.json'
     slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
 ```
 

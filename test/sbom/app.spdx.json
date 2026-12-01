@@ -1,0 +1,53 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "test-app",
+  "documentNamespace": "https://github.com/enosix/ghac-docker-github/test/app",
+  "creationInfo": {
+    "created": "2026-01-01T00:00:00Z",
+    "creators": ["Tool: hand-written-fixture"]
+  },
+  "packages": [
+    {
+      "name": "Newtonsoft.Json",
+      "SPDXID": "SPDXRef-Package-Newtonsoft.Json",
+      "versionInfo": "13.0.3",
+      "downloadLocation": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "externalRefs": [
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:nuget/Newtonsoft.Json@13.0.3" }
+      ]
+    },
+    {
+      "name": "Serilog",
+      "SPDXID": "SPDXRef-Package-Serilog",
+      "versionInfo": "4.0.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "externalRefs": [
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:nuget/Serilog@4.0.0" }
+      ]
+    },
+    {
+      "name": "enosix.Test.Library",
+      "SPDXID": "SPDXRef-Package-enosix.Test.Library",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "externalRefs": [
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:nuget/enosix.Test.Library@1.0.0" }
+      ]
+    },
+    {
+      "name": "runtimepack.Microsoft.NETCore.App.Runtime.linux-x64",
+      "SPDXID": "SPDXRef-Package-runtimepack",
+      "versionInfo": "10.0.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "externalRefs": [
+        { "referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": "pkg:nuget/runtimepack.Microsoft.NETCore.App.Runtime.linux-x64@10.0.0" }
+      ]
+    }
+  ]
+}
