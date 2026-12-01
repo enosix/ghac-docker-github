@@ -19,7 +19,6 @@ This GitHub Action, named `Docker Push`, builds a Docker image once, adds licens
 - `sbom_licenses`: Path to a JSON file of SBOM license overrides. Not required. See [SBOM licenses](#sbom-licenses).
 - `sbom_nuget_licenses`: Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one. Not required, defaults to `true`.
 - `slack_webhook_url`: Slack Webhook URL to send notifications on failure. Not required.
-- `prune_build_cache`: Deprecated and ignored.
 
 ## Outputs
 

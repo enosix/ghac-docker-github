@@ -48,9 +48,6 @@ inputs:
     description: 'Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one'
     required: false
     default: 'true'
-  prune_build_cache:
-    description: 'Deprecated: ignored. The image is built once, so there is no cache to reclaim before scanning.'
-    required: false
   slack_webhook_url:
     description: 'Slack Webhook URL'
     required: false
