@@ -1,42 +1,42 @@
 # Docker Push GitHub Action
 
-This GitHub Action, named `Docker Push`, builds a Docker image once, adds licenses to its SBOM, scans it with Docker Scout, and pushes the exact image that was scanned. The pushed image carries SBOM and SLSA provenance attestations.
+Builds a Docker image, scans it, and pushes it with a license-complete SBOM and SLSA provenance attached.
+
+## What you get
+
+- **One build, scanned before push.** The image is built once and scanned with Docker Scout. The pushed digest is the one that was scanned, and fixable critical or high vulnerabilities stop the push.
+- **Attestations that travel with the image.** The SBOM and `mode=max` provenance are attached to the image index, so they follow the image when it is copied to another registry. Read them with `docker buildx imagetools inspect <image> --format '{{json .SBOM.SPDX}}'` (or `.Provenance.SLSA`).
+- **SBOM licenses filled in before push.** Packages the SBOM scanner leaves without a license get one from your overrides file or from nuget.org. The digest does not change after push.
+- **Automatic registry login** for GitHub Container Registry, Azure Container Registry, and Docker Hub.
+- **Cached builds.** A `mode=max` GitHub Actions cache, scoped to the image, keeps dependency-restore stages cached between runs.
 
 ## Inputs
 
-- `github_token`: GitHub Token. Not required, defaults to the job's `github.token`. Used to log in to `ghcr.io` and by Docker Scout to comment on pull requests.
-- `dockerhub_username`: DockerHub Username. Not required. Used to log in to Docker Hub and enables the Docker Scout CVE scan. Without it the scan is skipped with a warning.
-- `dockerhub_password`: DockerHub Password or access token. Not required. Needs write access if `image` is on Docker Hub; read-only is enough otherwise.
-- `image`: Image Name. Required.
-- `context`: Build context directory. Not required.
-- `build_args`: Build Args. Not required.
-- `secrets`: Secrets passed to the build (format: `MY_SECRET=MY_ENV_VAR`). Not required.
-- `dockerfile`: Dockerfile path. Not required, defaults to `Dockerfile`.
-- `tag_latest`: Tag as latest. Not required, defaults to `auto`.
-- `tag_sha`: Tag with the commit SHA. Not required.
-- `version`: Version to tag the image with. Not required, defaults to `edge` tag.
-- `allow_vulnerabilities`: Push the image even if vulnerabilities are found. Not required, defaults to `false`.
-- `sbom_licenses`: Path to a JSON file of SBOM license overrides. Not required. See [SBOM licenses](#sbom-licenses).
-- `sbom_nuget_licenses`: Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one. Not required, defaults to `true`.
-- `slack_webhook_url`: Slack Webhook URL to send notifications on failure. Not required.
+| Name | Required | Default | Description |
+| --- | --- | --- | --- |
+| `image` | Yes | | Image name, including the registry, such as `ghcr.io/org/app` or `myacr.azurecr.io/app`. |
+| `version` | No | | Version tag. Without it, the image is tagged `edge` on the default branch and `pr-<number>` on pull requests. |
+| `context` | No | Git context | Build context directory. |
+| `dockerfile` | No | `Dockerfile` | Dockerfile path. |
+| `build_args` | No | | Build arguments, one `NAME=value` per line. |
+| `secrets` | No | | Build secrets from environment variables, one `SECRET_ID=ENV_VAR` per line. |
+| `tag_latest` | No | `auto` | Also tag `latest`: `true`, `false`, or `auto`. |
+| `tag_sha` | No | | `true` to also tag the commit SHA. |
+| `github_token` | No | `github.token` | Logs in to `ghcr.io`. Docker Scout also uses it to comment on pull requests. |
+| `dockerhub_username` | No | | Logs in to Docker Hub and enables the Docker Scout scan. Without it, the scan is skipped with a warning. |
+| `dockerhub_password` | No | | Docker Hub password or access token. Needs write access if `image` is on Docker Hub; read-only is enough otherwise. |
+| `allow_vulnerabilities` | No | `false` | Push even if fixable critical or high vulnerabilities are found. |
+| `sbom_licenses` | No | | Path to a JSON file of SBOM license overrides. See [SBOM licenses](#sbom-licenses). |
+| `sbom_nuget_licenses` | No | `true` | Look up missing NuGet package licenses on nuget.org. |
+| `slack_webhook_url` | No | | Slack incoming webhook to notify when the action fails. |
 
 ## Outputs
 
-- `version`: The version of the image that was built.
-- `digest`: The digest of the pushed image index.
-- `sbom_dir`: A directory holding the pushed SPDX SBOM documents, one per platform. Upload it as an artifact if you need a copy.
-
-## Steps
-
-1. Set up Docker Buildx.
-2. Generate Docker tags from the inputs.
-3. Determine the target registry, version, and build cache scope.
-4. Log in to registries (see [Registry login](#registry-login)).
-5. Build the image once to a local OCI layout, with SBOM and `mode=max` provenance attestations. The build reads and writes a scoped `mode=max` GitHub Actions cache.
-6. Add licenses to the SBOM attestations in the layout (see below). This happens before the push, so the pushed digest is final.
-7. Scan the layout with Docker Scout for fixable critical and high vulnerabilities. Scout reads the SBOM and provenance attestations, so it does not index the image again.
-8. Push the scanned layout to every tag with `skopeo`, keeping its digest and attestations.
-9. Send a Slack notification if a step fails and `slack_webhook_url` is set.
+| Name | Description |
+| --- | --- |
+| `version` | The version the image was tagged with. |
+| `digest` | Digest of the pushed image index. |
+| `sbom_dir` | Directory holding the pushed SPDX SBOM documents, one per platform. Upload it as an artifact to keep a copy. |
 
 ## Registry login
 
@@ -73,25 +73,28 @@ The action runs on Linux runners and needs `jq`, `curl`, and `skopeo`. GitHub-ho
 
 ## Usage
 
-To use this action, include it in your workflow file with the necessary inputs. Here's an example:
-
 ```yaml
-- name: Docker Push
-  uses: enosix/ghac-docker-github@<commit-sha> # v3.x
-  with:
-    dockerhub_username: ${{ secrets.DOCKERHUB_USER }}
-    dockerhub_password: ${{ secrets.DOCKERHUB_PASSWORD }}
-    image: 'your-image-name'
-    context: '.'
-    build_args: 'ARG1=value1,ARG2=value2'
-    secrets: 'MY_SECRET=MY_ENV_VAR'
-    dockerfile: 'Dockerfile'
-    tag_latest: 'auto'
-    tag_sha: 'true'
-    version: '1.0.0'
-    allow_vulnerabilities: 'false'
-    sbom_licenses: './sbom-license-overrides.json'
-    slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
-```
+permissions:
+  contents: read
+  packages: write       # push to ghcr.io
+  pull-requests: write  # Docker Scout pull request comments
 
-Replace `your-image-name`, `ARG1=value1`, `ARG2=value2`, and `1.0.0` with your own values. Make sure to set appropriate secrets in your repository settings.
+steps:
+  - uses: actions/checkout@<commit-sha> # v7
+    with:
+      persist-credentials: false
+
+  - name: Docker Push
+    uses: enosix/ghac-docker-github@<commit-sha> # v3.x
+    with:
+      image: ghcr.io/your-org/your-image
+      version: 1.2.3
+      context: .
+      dockerfile: Dockerfile
+      build_args: |
+        VERSION=1.2.3
+        COMMIT_SHA=${{ github.sha }}
+      dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}
+      dockerhub_password: ${{ secrets.DOCKERHUB_TOKEN }}
+      sbom_licenses: ./sbom-license-overrides.json
+```
