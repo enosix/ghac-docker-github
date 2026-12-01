@@ -1,0 +1,11 @@
+[
+  {
+    "name": "enosix.*",
+    "license": "LicenseRef-Proprietary",
+    "license_text": "Proprietary software license. See the applicable commercial agreement."
+  },
+  {
+    "name": "runtimepack.Microsoft.*",
+    "license": "MIT"
+  }
+]

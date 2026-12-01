@@ -1,20 +1,15 @@
 name: 'Docker Push'
-description: 'Build and push a docker image'
+description: 'Build, scan, and push a docker image'
 inputs:
   github_token:
-    description: 'GitHub Token'
-    required: true
-  username:
-    description: 'Username or github.actor'
+    description: 'GitHub Token, used to log in to ghcr.io and for Docker Scout pull request comments'
     required: false
-  password:
-    description: 'Password or github.token'
-    required: false
+    default: ${{ github.token }}
   dockerhub_username:
-    description: 'DockerHub Username'
+    description: 'DockerHub Username, used to log in to Docker Hub and for the Docker Scout CVE scan'
     required: false
   dockerhub_password:
-    description: 'DockerHub Password'
+    description: 'DockerHub Password or access token'
     required: false
   image:
     description: 'Image Name'
@@ -27,6 +22,7 @@ inputs:
     required: false
   secrets:
     description: 'Secrets (MY_SECRET=MY_ENV_VAR)'
+    required: false
   dockerfile:
     description: 'Dockerfile'
     required: false
@@ -45,10 +41,24 @@ inputs:
     description: 'Allow Vulnerabilities'
     required: false
     default: 'false'
-  prune_build_cache:
-    description: 'Prune the BuildKit cache before scanning. Frees disk, but the push step then rebuilds the image.'
+  sbom_licenses:
+    description: 'JSON file of SBOM license overrides: [{"name": "glob", "version": "optional", "license": "SPDX expression"}]'
+    required: false
+  sbom_nuget_licenses:
+    description: 'Look up licenses on nuget.org for NuGet packages the SBOM scanner left without one'
     required: false
     default: 'true'
+  sbom_referrer:
+    description: 'Also push the SPDX SBOM as an OCI referrer (artifact type application/spdx+json) of the image index'
+    required: false
+    default: 'false'
+  cache_ref:
+    description: 'Registry reference for the build cache, such as myacr.azurecr.io/app-cache:buildcache. Without it, the GitHub Actions cache is used.'
+    required: false
+  cache_mode:
+    description: 'min caches final image layers; max also caches intermediate stages'
+    required: false
+    default: min
   slack_webhook_url:
     description: 'Slack Webhook URL'
     required: false
@@ -57,8 +67,17 @@ outputs:
   version:
     description: "Image Version"
     value: ${{ steps.image.outputs.version }}
+  digest:
+    description: "Digest of the pushed image index"
+    value: ${{ steps.sbom.outputs.digest }}
+  sbom_dir:
+    description: "Directory holding the pushed SPDX SBOM documents"
+    value: ${{ steps.sbom.outputs.sbom_dir }}
+  sbom_referrer_digest:
+    description: "Digest of the SPDX referrer, when sbom_referrer is true"
+    value: ${{ steps.referrer.outputs.digest }}
 
-# Updated sha hashes 2026-04-26
+# Updated sha hashes 2026-12-01
 runs:
   using: "composite"
   steps:
@@ -85,6 +104,8 @@ runs:
       env:
         STEPS_META_OUTPUTS_VERSION: ${{ steps.meta.outputs.version }}
         INPUTS_IMAGE: ${{ inputs.image }}
+        INPUTS_CACHE_REF: ${{ inputs.cache_ref }}
+        INPUTS_CACHE_MODE: ${{ inputs.cache_mode }}
       run: |
         version="${STEPS_META_OUTPUTS_VERSION}"
         if [[ -z "$version" ]]; then
@@ -92,67 +113,108 @@ runs:
           exit 1
         fi
 
-        image_ref="${INPUTS_IMAGE}:$version"
-
-        echo "version=$version" >> "$GITHUB_OUTPUT"
-        echo "image_ref=$image_ref" >> "$GITHUB_OUTPUT"
-            
         registry=$(echo "${INPUTS_IMAGE}" | cut -d/ -f1)
         if [[ "$registry" != *"."* ]]; then
           registry="docker.io"
         fi
-        echo "registry=$registry" >> "$GITHUB_OUTPUT"
-    
-        echo "version: $version"
-        echo "image: $image_ref"
-        echo "registry: $registry"
+
         cache_scope="image-$(printf '%s' "$INPUTS_IMAGE" | sha256sum | cut -c1-16)"
-        echo "cache_scope=$cache_scope" >> "$GITHUB_OUTPUT"
+        work_dir="${RUNNER_TEMP}/ghac-docker-${cache_scope}"
+        rm -rf "$work_dir"
+        mkdir -p "$work_dir"
 
-    - name: Login to ${{ steps.image.outputs.registry }}
-      uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-      if: ${{ inputs.username != '' && inputs.password != '' }}
+        case "$INPUTS_CACHE_MODE" in
+          min | max) ;;
+          *) echo "::error::cache_mode must be min or max, not '$INPUTS_CACHE_MODE'"; exit 1 ;;
+        esac
+
+        # zstd applies only to cache-only layers; layers shared with the image keep their gzip blobs.
+        cache_options="mode=${INPUTS_CACHE_MODE},compression=zstd,ignore-error=true"
+        if [[ -n "$INPUTS_CACHE_REF" ]]; then
+          cache_from="type=registry,ref=${INPUTS_CACHE_REF}"
+          cache_to="type=registry,ref=${INPUTS_CACHE_REF},image-manifest=true,oci-mediatypes=true,${cache_options}"
+        else
+          cache_from="type=gha,scope=${cache_scope}"
+          cache_to="type=gha,scope=${cache_scope},${cache_options}"
+        fi
+
+        {
+          echo "version=$version"
+          echo "registry=$registry"
+          echo "cache_from=$cache_from"
+          echo "cache_to=$cache_to"
+          echo "work_dir=$work_dir"
+          echo "sbom_dir=${RUNNER_TEMP}/ghac-docker-sbom-${cache_scope}"
+        } >> "$GITHUB_OUTPUT"
+
+        echo "version: $version"
+        echo "image: ${INPUTS_IMAGE}:$version"
+        echo "registry: $registry"
+        echo "cache: $cache_to"
+
+    # Docker Hub login also raises base image pull limits when pushing elsewhere.
+    - name: Login to Docker Hub
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      if: ${{ inputs.dockerhub_username != '' && inputs.dockerhub_password != '' }}
       with:
-        registry: ${{ steps.image.outputs.registry }}
-        username: ${{ inputs.username }}
-        password: ${{ inputs.password }}
+        username: ${{ inputs.dockerhub_username }}
+        password: ${{ inputs.dockerhub_password }}
 
-    - name: ACR Login
-      if: ${{ contains(steps.image.outputs.registry , '.azurecr.io') && inputs.password == ''}}
+    - name: Login to GitHub Container Registry
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      if: ${{ steps.image.outputs.registry == 'ghcr.io' }}
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.github_token }}
+
+    - name: Login to Azure Container Registry
+      if: ${{ endsWith(steps.image.outputs.registry, '.azurecr.io') }}
       shell: bash
       env:
-        STEPS_IMAGE_OUTPUTS_REGISTRY: ${{ steps.image.outputs.registry }}
-      run: az acr login --name ${STEPS_IMAGE_OUTPUTS_REGISTRY}
+        REGISTRY: ${{ steps.image.outputs.registry }}
+      run: |
+        if ! az account show > /dev/null 2>&1; then
+          echo "::error::Azure CLI is not logged in. Run azure/login before this action to push to $REGISTRY."
+          exit 1
+        fi
+        az acr login --name "${REGISTRY%%.*}"
 
-    - name: Build image (local load for scanning)
+    # Built once to an OCI layout so the scanned bytes are the pushed bytes.
+    - name: Build image with attestations
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
-        load: true
         context: ${{ inputs.context }}
         build-args: ${{ inputs.build_args }}
         secret-envs: ${{ inputs.secrets }}
         file: ${{ inputs.dockerfile }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha,scope=${{ steps.image.outputs.cache_scope }}
+        cache-from: ${{ steps.image.outputs.cache_from }}
+        cache-to: ${{ steps.image.outputs.cache_to }}
+        sbom: true
+        provenance: mode=max
+        outputs: type=oci,dest=${{ steps.image.outputs.work_dir }}/layout,tar=false
 
-    - name: Report disk usage before scanning
+    - name: Add SBOM licenses
+      id: sbom
       shell: bash
+      env:
+        LAYOUT: ${{ steps.image.outputs.work_dir }}/layout
+        SBOM_DIR: ${{ steps.image.outputs.sbom_dir }}
+        LICENSES_FILE: ${{ inputs.sbom_licenses }}
+        NUGET_LICENSES: ${{ inputs.sbom_nuget_licenses }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-        df -h / "$HOME"
-        docker system df || true
-
-    - name: Reclaim BuildKit cache before scanning
-      if: ${{ inputs.prune_build_cache != 'false' }}
-      shell: bash
-      run: docker buildx prune --all --force
+        rm -rf "$SBOM_DIR"
+        "$ACTION_PATH/scripts/prepare-sbom.sh"
 
     - name: Docker Scout - CVE scan
-      uses: docker/scout-action@e7e2a72bf1485d10a58f30696b6c513b261ce4fa # v1.29.0
+      uses: docker/scout-action@b265cd48f8a1451d2680815b3e8dc4ed65ee16e7 # v1.30.0
       if: ${{ inputs.dockerhub_username != '' }}
       with:
         command: cves
-        image: local://${{ steps.image.outputs.image_ref }}
+        image: oci-dir://${{ steps.image.outputs.work_dir }}/layout
         dockerhub-user: ${{ inputs.dockerhub_username }}
         dockerhub-password: ${{ inputs.dockerhub_password }}
         only-severities: critical,high
@@ -161,37 +223,99 @@ runs:
         github-token: ${{ inputs.github_token }}
         exit-code: ${{ inputs.allow_vulnerabilities != 'true' }}
 
-    - name: Remove local scan image
+    - name: Report skipped CVE scan
+      if: ${{ inputs.dockerhub_username == '' }}
+      shell: bash
+      run: echo "::warning::Docker Scout CVE scan skipped because dockerhub_username is not set. The image is pushed without a vulnerability check."
+
+    # ORAS copies manifests byte for byte. skopeo 1.18-1.21 (Ubuntu 26.04) refuses
+    # to preserve digests for images that mix zstd and gzip layers, as DHI bases do.
+    # To upgrade, copy the linux tarball hashes from oras_<version>_checksums.txt on the release.
+    - name: Install ORAS
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
+        ORAS_VERSION: 1.4.0
+        ORAS_SHA256_AMD64: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+        ORAS_SHA256_ARM64: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
+      run: |
+        case "${RUNNER_OS}/${RUNNER_ARCH}" in
+          Linux/X64) arch=amd64; sha256="$ORAS_SHA256_AMD64" ;;
+          Linux/ARM64) arch=arm64; sha256="$ORAS_SHA256_ARM64" ;;
+          *) echo "::error::Unsupported runner ${RUNNER_OS}/${RUNNER_ARCH}"; exit 1 ;;
+        esac
+
+        archive="$WORK_DIR/oras.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_${arch}.tar.gz"
+        echo "${sha256}  ${archive}" | sha256sum --check --strict
+        mkdir -p "$WORK_DIR/bin"
+        tar -xzf "$archive" -C "$WORK_DIR/bin" oras
+        rm -f "$archive"
+
+    # Attached to the local layout so the push carries it with the image.
+    - name: Attach SBOM referrer
+      id: referrer
+      if: ${{ inputs.sbom_referrer == 'true' }}
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
+        REF_NAME: ${{ steps.sbom.outputs.ref_name }}
+        SBOM_DIR: ${{ steps.sbom.outputs.sbom_dir }}
+      run: |
+        cd "$SBOM_DIR"
+        files=()
+        for sbom in *.spdx.json; do
+          files+=("$sbom:application/spdx+json")
+        done
+        digest=$("$WORK_DIR/bin/oras" attach --oci-layout --artifact-type application/spdx+json \
+          --format go-template --template '{{.digest}}' \
+          "$WORK_DIR/layout:$REF_NAME" "${files[@]}")
+        echo "SPDX referrer: $digest"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+    - name: Push scanned image
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
+        REF_NAME: ${{ steps.sbom.outputs.ref_name }}
+        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        SBOM_REFERRER: ${{ inputs.sbom_referrer }}
+      run: |
+        repository=""
+        tags=()
+        while IFS= read -r tag; do
+          if [[ -n "$tag" ]]; then
+            repository="${tag%:*}"
+            tags+=("${tag##*:}")
+          fi
+        done <<< "$IMAGE_TAGS"
+
+        args=(--from-oci-layout)
+        auth_file="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+        if [[ -f "$auth_file" ]]; then
+          args+=(--to-registry-config "$auth_file")
+        fi
+        if [[ "$SBOM_REFERRER" == "true" ]]; then
+          args+=(--recursive)
+        fi
+
+        destination="$repository:$(IFS=,; echo "${tags[*]}")"
+        echo "Pushing $destination"
+        "$WORK_DIR/bin/oras" cp "${args[@]}" "$WORK_DIR/layout:$REF_NAME" "$destination"
+
+    - name: Remove build output
       if: always()
       shell: bash
       env:
-        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        WORK_DIR: ${{ steps.image.outputs.work_dir }}
       run: |
-        while IFS= read -r tag; do
-          if [[ -n "$tag" ]]; then
-            docker image rm --force "$tag" || true
-          fi
-        done <<< "$IMAGE_TAGS"
-        rm -rf /tmp/docker-scout "$HOME/.cache/java-db" "$HOME/.docker/scout"
-
-    - name: Push image with attestations
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-      with:
-        push: true
-        context: ${{ inputs.context }}
-        build-args: ${{ inputs.build_args }}
-        secret-envs: ${{ inputs.secrets }}
-        file: ${{ inputs.dockerfile }}
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha,scope=${{ steps.image.outputs.cache_scope }}
-        cache-to: type=gha,scope=${{ steps.image.outputs.cache_scope }},mode=min,ignore-error=true
-        sbom: true
-        provenance: mode=max
-        outputs: type=registry
+        if [[ -n "$WORK_DIR" ]]; then
+          rm -rf "$WORK_DIR"
+        fi
 
     - name: Send Slack notification
-      uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+      uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
       if: failure() && inputs.slack_webhook_url != ''
       with:
         webhook: ${{ inputs.slack_webhook_url }}
