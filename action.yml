@@ -52,6 +52,9 @@ inputs:
     description: 'Also push the SPDX SBOM as an OCI referrer (artifact type application/spdx+json) of the image index'
     required: false
     default: 'false'
+  cache_ref:
+    description: 'Registry reference for a mode=max build cache, such as myacr.azurecr.io/app-cache:buildcache. Without it, a mode=min GitHub Actions cache is used.'
+    required: false
   slack_webhook_url:
     description: 'Slack Webhook URL'
     required: false
@@ -97,6 +100,7 @@ runs:
       env:
         STEPS_META_OUTPUTS_VERSION: ${{ steps.meta.outputs.version }}
         INPUTS_IMAGE: ${{ inputs.image }}
+        INPUTS_CACHE_REF: ${{ inputs.cache_ref }}
       run: |
         version="${STEPS_META_OUTPUTS_VERSION}"
         if [[ -z "$version" ]]; then
@@ -114,10 +118,20 @@ runs:
         rm -rf "$work_dir"
         mkdir -p "$work_dir"
 
+        # mode=max exports base and intermediate layers, which overflow the 10 GB GitHub Actions cache.
+        if [[ -n "$INPUTS_CACHE_REF" ]]; then
+          cache_from="type=registry,ref=${INPUTS_CACHE_REF}"
+          cache_to="type=registry,ref=${INPUTS_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true"
+        else
+          cache_from="type=gha,scope=${cache_scope}"
+          cache_to="type=gha,scope=${cache_scope},mode=min,ignore-error=true"
+        fi
+
         {
           echo "version=$version"
           echo "registry=$registry"
-          echo "cache_scope=$cache_scope"
+          echo "cache_from=$cache_from"
+          echo "cache_to=$cache_to"
           echo "work_dir=$work_dir"
           echo "sbom_dir=${RUNNER_TEMP}/ghac-docker-sbom-${cache_scope}"
         } >> "$GITHUB_OUTPUT"
@@ -125,6 +139,7 @@ runs:
         echo "version: $version"
         echo "image: ${INPUTS_IMAGE}:$version"
         echo "registry: $registry"
+        echo "cache: $cache_to"
 
     # Docker Hub login also raises base image pull limits when pushing elsewhere.
     - name: Login to Docker Hub
@@ -164,8 +179,8 @@ runs:
         file: ${{ inputs.dockerfile }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha,scope=${{ steps.image.outputs.cache_scope }}
-        cache-to: type=gha,scope=${{ steps.image.outputs.cache_scope }},mode=max,ignore-error=true
+        cache-from: ${{ steps.image.outputs.cache_from }}
+        cache-to: ${{ steps.image.outputs.cache_to }}
         sbom: true
         provenance: mode=max
         outputs: type=oci,dest=${{ steps.image.outputs.work_dir }}/layout,tar=false

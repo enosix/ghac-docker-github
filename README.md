@@ -8,7 +8,7 @@ Builds a Docker image, scans it, and pushes it with a license-complete SBOM and 
 - **Attestations that travel with the image.** The SBOM and `mode=max` provenance are attached to the image index, so they follow the image when it is copied to another registry. Read them with `docker buildx imagetools inspect <image> --format '{{json .SBOM.SPDX}}'` (or `.Provenance.SLSA`).
 - **SBOM licenses filled in before push.** Packages the SBOM scanner leaves without a license get one from your overrides file or from nuget.org. The digest does not change after push.
 - **Automatic registry login** for GitHub Container Registry, Azure Container Registry, and Docker Hub.
-- **Cached builds.** A `mode=max` GitHub Actions cache, scoped to the image, keeps dependency-restore stages cached between runs.
+- **Cached builds.** With `cache_ref`, every stage is cached in your registry, so dependency-restore stages are reused across runs and branches. Otherwise the GitHub Actions cache keeps the final image layers.
 
 ## Inputs
 
@@ -28,6 +28,7 @@ Builds a Docker image, scans it, and pushes it with a license-complete SBOM and 
 | `allow_vulnerabilities` | No | `false` | Push even if fixable critical or high vulnerabilities are found. |
 | `sbom_licenses` | No | | Path to a JSON file of SBOM license overrides. See [SBOM licenses](#sbom-licenses). |
 | `sbom_nuget_licenses` | No | `true` | Look up missing NuGet package licenses on nuget.org. |
+| `cache_ref` | No | | Registry reference for the build cache, such as `myacr.azurecr.io/app-cache:buildcache`. Caches every stage (`mode=max`). Without it, the action uses the GitHub Actions cache with `mode=min`. See [Build cache](#build-cache). |
 | `sbom_referrer` | No | `false` | Also push the SBOM as an OCI referrer (`application/spdx+json`) of the image, for tools that find SBOMs with `oras discover` or the registry's referrers view. Registries without the referrers API get a `sha256-<digest>` tag instead. |
 | `slack_webhook_url` | No | | Slack incoming webhook to notify when the action fails. |
 
@@ -49,6 +50,16 @@ The action picks the login from the registry in `image`:
 - Docker Hub: logs in with `dockerhub_username` and `dockerhub_password`. The action also logs in to Docker Hub when pushing elsewhere, which raises base image pull limits.
 
 For any other registry, or to pull base images from a private registry, log in with `docker/login-action` before calling this action.
+
+## Build cache
+
+Set `cache_ref` to cache every build stage in a registry, ideally in the same registry as the image:
+
+- Restore stages, such as `dotnet restore` or `pnpm install`, are reused until their inputs change, on every branch.
+- There is no size limit. The GitHub Actions cache is limited to 10 GB per repository, and caching every stage there evicts entries quickly.
+- Each build moves the tag and leaves the previous cache manifest untagged. Clean these up with a registry retention policy or a scheduled `az acr purge --untagged`.
+- Use a separate repository for the cache, such as `app-cache`, to keep the cache tag out of the image's tag list.
+- The action logs in only to the image's registry and Docker Hub. For a cache in another registry, log in before calling the action.
 
 ## SBOM licenses
 

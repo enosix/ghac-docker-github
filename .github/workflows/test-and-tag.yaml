@@ -60,6 +60,7 @@ jobs:
           dockerfile: ./test/Dockerfile
           sbom_licenses: ./test/sbom-licenses.json
           sbom_referrer: true
+          cache_ref: ghcr.io/enosix/ghac-docker-github/testing-cache:buildcache
 
       - name: Verify pushed image matches scanned build
         env:
